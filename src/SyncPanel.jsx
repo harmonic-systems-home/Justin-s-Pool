@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { load, save } from "./storage.js";
 import { loadConfig, mergeConfigs } from "./config.js";
-import { pull, push, isConfigured, Conflict } from "./sync.js";
+import { pull, push, isConfigured, Conflict, DEFAULT_WORKER_URL } from "./sync.js";
 import { C, mono, TextField } from "./ui.jsx";
 
 // Cloud sync UI + logic. localStorage is the working copy; the private data repo
@@ -12,7 +12,6 @@ import { C, mono, TextField } from "./ui.jsx";
 const KEY_SYNC = "pool-v4:sync";
 // The Worker URL is public (not a secret) — baking it in lets EVERY visitor
 // auto-load the redacted public view with no configuration.
-const DEFAULT_WORKER_URL = "https://justins-pool-data.popperbiz.workers.dev";
 const DEFAULT_SYNC = {
   mode: "worker", workerUrl: DEFAULT_WORKER_URL, passphrase: "",
   owner: "harmonic-systems-home", repo: "Justin-s-Pool-data", path: "results.json", token: "",
@@ -180,6 +179,7 @@ export default function SyncPanel({ config, setConfig, onAuthChange, onLevel }) 
       // entry is preserved instead of being overwritten by whichever saves last.
       merged.visitLog = mergeLog(remote.json?.visitLog, localSnapshot.visitLog);
       merged.history = mergeLog(remote.json?.history, localSnapshot.history);
+      merged.flowRecords = mergeLog(remote.json?.flowRecords, localSnapshot.flowRecords); // written by the Worker (pool-flow Record)
       const full = loadConfig(merged);
       lastSynced.current = JSON.stringify(full);
       setConfig(full);

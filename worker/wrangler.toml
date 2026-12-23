@@ -10,7 +10,18 @@ REPO = "Justin-s-Pool-data"
 FILE_PATH = "results.json"
 ALLOW_ORIGIN = "https://harmonic-systems-home.github.io,https://justins-pool.pages.dev"
 
+# Flow meter live readings (see worker.js). Create once, then paste the id:
+#   wrangler kv namespace create FLOW
+[[kv_namespaces]]
+binding = "FLOW"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Schedule check: compares recent flow with schedules.active (see worker.js).
+[triggers]
+crons = ["*/15 * * * *"]
+
 # Secrets are NOT stored here. Set them after `wrangler deploy`:
 #   wrangler secret put GH_TOKEN               # fine-grained PAT, Contents R/W, PRIVATE data repo only
 #   wrangler secret put FAMILY_PASSPHRASE      # full access (write all, read sensitive). Legacy POOL_PASSPHRASE still works as family.
 #   wrangler secret put CONTRACTOR_PASSPHRASE  # pool guy: writes visitLog only, never reads sensitive (optional)
+#   wrangler secret put DEVICE_KEY             # pool-flow ESPHome node; same value as device_key in its secrets.yaml

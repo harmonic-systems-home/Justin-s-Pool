@@ -6,6 +6,8 @@
 // Tier 2 (mode 'github'): app → GitHub Contents API directly with a personal PAT.
 // Secrets (passphrase / token) live in localStorage only — never in results.json.
 
+export const DEFAULT_WORKER_URL = "https://justins-pool-data.popperbiz.workers.dev";
+
 export class Conflict extends Error {
   constructor() { super("conflict"); this.conflict = true; }
 }

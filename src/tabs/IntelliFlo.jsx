@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { C, mono, cond, Card, Badge, NumField, TimeField } from "../ui.jsx";
 import { fmtWindow, toRealBand, spans, toMinutes } from "../schedule.js";
 import { wattsAt } from "../energy.js";
+import FlowCard from "../FlowCard.jsx";
 
 // The pump's complete configuration register — the mirror of the device, every
 // slot (not just the scheduled ones that drive the timeline). Plus the operating
@@ -43,6 +44,8 @@ export default function IntelliFlo({ config, update }) {
 
   return (
     <div>
+      <FlowCard config={config} />
+
       <Card title="Speed register — the 8 device slots" right={
         <span style={{ font: mono(10), color: C.faint }}>mirrors the pump</span>
       }>
@@ -82,7 +85,7 @@ export default function IntelliFlo({ config, update }) {
           </table>
         </div>
         <div style={{ font: mono(10.5), color: C.faint, marginTop: 8, lineHeight: 1.5 }}>
-          <b>Mirrors the pump's actual 8-slot programming.</b> This firmware only allows <b>Schedule</b> mode on slots 5–8, so the two clock-driven runs live on <b>5 (overnight)</b> and <b>6 (turnover)</b>; slots 1/2/4 are Manual presets and 3 is the Egg-timer heat run. The two Schedule slots also drive the Daily timeline &amp; Costs. There's no web-editable programming — the pad is the source of truth; when it's reprogrammed, this record is updated to match. Watts marked <b>~</b> are affinity-law estimates; the rest are measured. GPH is measured flow from the pad meter — readings pending. {clkOff ? "\"Runs (real)\" applies the IntelliFlo clock offset." : ""}
+          <b>Mirrors the pump's actual 8-slot programming.</b> This firmware only allows <b>Schedule</b> mode on slots 5–8, so the two clock-driven runs live on <b>5 (overnight)</b> and <b>6 (turnover)</b>; slots 1/2/4 are Manual presets and 3 is the Egg-timer heat run. The two Schedule slots also drive the Daily timeline &amp; Costs. There's no web-editable programming — the pad is the source of truth; when it's reprogrammed, this record is updated to match. Watts marked <b>~</b> are affinity-law estimates; the rest are measured. GPH is measured flow from the pad meter, filled in by the Record button on the pad node (pool-flow) — see the live card above. {clkOff ? "\"Runs (real)\" applies the IntelliFlo clock offset." : ""}
         </div>
       </Card>
 

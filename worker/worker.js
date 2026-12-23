@@ -35,8 +35,9 @@
 //                      plots each speed's daily median against the clean-filter
 //                      baseline. Only points where the flow matched the scheduled
 //                      speed count, so spa/waterfall sessions and anomalies drop out.
-//   POST /flow/record  {rpm|null, label, gpm, quality, samples} -> read-modify-write
+//   POST /flow/record  {rpm|null, label, gpm, psi|null, quality, samples} -> read-modify-write
 //                      results.json: append to flowRecords, set pump.gphByRpm[rpm].
+//                      psi = the filter gauge, read by eye and typed in at the pad.
 //                      The node has already checked signal quality/errors.
 //
 // Secrets: GH_TOKEN, FAMILY_PASSPHRASE (or POOL_PASSPHRASE), CONTRACTOR_PASSPHRASE, DEVICE_KEY
@@ -269,6 +270,7 @@ async function flowRecord(request, env, path) {
     label: String(b.label || "").slice(0, 60),
     gpm: Math.round(gpm * 10) / 10,
     gph: Math.round(gpm * 60),
+    psi: num(b.psi) != null && b.psi > 0 ? Math.round(b.psi * 10) / 10 : null,
     quality: num(b.quality),
     samples: num(b.samples),
     by: "pool-flow",
@@ -284,7 +286,8 @@ async function flowRecord(request, env, path) {
       d.pump.gphProv = { status: "measured", date: rec.date.slice(0, 10), note: "pad flow meter, 30 s average (pool-flow Record)" };
     }
     const what = rpm != null ? `${rpm} RPM` : (rec.label || "valve test");
-    const put = { message: `Flow record: ${what} → ${rec.gpm} GPM (by pool-flow)`, content: b64encode(JSON.stringify(d, null, 2)) };
+    const psiTxt = rec.psi != null ? `, ${rec.psi} psi` : "";
+    const put = { message: `Flow record: ${what} → ${rec.gpm} GPM${psiTxt} (by pool-flow)`, content: b64encode(JSON.stringify(d, null, 2)) };
     if (sha) put.sha = sha;
     const res = await gh(env, path, { method: "PUT", body: JSON.stringify(put) });
     if (res.ok) return json({ ok: true, record: rec }, 200, env, request);

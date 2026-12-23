@@ -34,6 +34,71 @@ function Spark({ points, height = 56, zoom = false }) {
   );
 }
 
+// Last 24 h of flow against the schedule. Shaded bands = when the pump's
+// schedule should be running (pump clock corrected by clocks.intelliflo.offsetMin),
+// dashed line in each band = the flow expected at that speed (from gphByRpm).
+// Outside the bands the pump should be off. Gaps > 10 min = node offline.
+const toMin = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return h * 60 + m; };
+const hourLabel = (d) => { const h = d.getHours(); return h === 0 ? "12a" : h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`; };
+
+function scheduleBands(bands, offsetMin, t0, t1) {
+  const out = [];
+  const mid = new Date(t0); mid.setHours(0, 0, 0, 0);
+  for (let day = -1; day <= 1; day++) {
+    const base = new Date(mid); base.setDate(base.getDate() + day);
+    for (const b of bands) {
+      const s = toMin(b.start) - offsetMin, e = toMin(b.end) - offsetMin;
+      const dur = ((e - s) % 1440 + 1440) % 1440;
+      const start = base.getTime() + s * 60000, end = start + dur * 60000;
+      if (end > t0 && start < t1) out.push({ ...b, from: Math.max(start, t0), to: Math.min(end, t1) });
+    }
+  }
+  return out;
+}
+
+function DayChart({ points, bands, offsetMin, gphByRpm }) {
+  const W = 420, H = 170, L = 24, R = 6, T = 16, B = 18;
+  const t1 = Date.now(), t0 = t1 - 24 * 3600 * 1000;
+  const pts = points.filter((p) => p.ts >= t0);
+  const expected = (rpm) => (gphByRpm?.[rpm] ? gphByRpm[rpm] / 60 : null);
+  const yMax = Math.max(20, ...pts.map((p) => p.gpm), ...bands.map((b) => expected(b.rpm) || 0)) * 1.1;
+  const x = (ts) => L + ((ts - t0) / (t1 - t0)) * (W - L - R);
+  const y = (g) => T + (1 - g / yMax) * (H - T - B);
+  let d = "";
+  pts.forEach((p, i) => { d += `${i && p.ts - pts[i - 1].ts < 10 * 60000 ? "L" : "M"}${x(p.ts).toFixed(1)},${y(p.gpm).toFixed(1)}`; });
+  const sb = scheduleBands(bands, offsetMin, t0, t1);
+  const ticks = [];
+  const first = new Date(t0); first.setMinutes(0, 0, 0); first.setHours(first.getHours() + 1);
+  for (let t = first.getTime(); t < t1; t += 3600000) if (new Date(t).getHours() % 3 === 0) ticks.push(t);
+  const step = yMax > 50 ? 20 : 10;
+  const yTicks = []; for (let g = 0; g < yMax; g += step) yTicks.push(g);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: 640, height: "auto", display: "block", marginTop: 6 }} role="img" aria-label="Flow over the last 24 hours with the pump schedule">
+      {sb.map((b, i) => (
+        <g key={i}>
+          <rect x={x(b.from)} y={T} width={x(b.to) - x(b.from)} height={H - T - B} fill={C.flow} opacity="0.09" />
+          {expected(b.rpm) != null && <line x1={x(b.from)} x2={x(b.to)} y1={y(expected(b.rpm))} y2={y(expected(b.rpm))} stroke={C.ink} strokeDasharray="4 3" strokeWidth="1" opacity="0.5" />}
+          {x(b.to) - x(b.from) > 70 && <text x={x(b.from) + 3} y={T - 4} style={{ font: mono(9.5) }} fill={C.faint}>{b.label} {b.rpm}</text>}
+        </g>
+      ))}
+      {yTicks.map((g) => (
+        <g key={g}>
+          <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} stroke={C.pipe} strokeWidth="0.6" />
+          <text x={L - 4} y={y(g) + 3} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>{g}</text>
+        </g>
+      ))}
+      {ticks.map((t) => (
+        <g key={t}>
+          <line x1={x(t)} x2={x(t)} y1={T} y2={H - B} stroke={C.pipe} strokeWidth="0.6" />
+          {x(t) < W - R - 26 && <text x={x(t)} y={H - 5} textAnchor="middle" style={{ font: mono(9.5) }} fill={C.faint}>{hourLabel(new Date(t))}</text>}
+        </g>
+      ))}
+      <path d={d} fill="none" stroke={C.flow} strokeWidth="2.2" strokeLinejoin="round" />
+      <text x={W - R} y={H - 5} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>now</text>
+    </svg>
+  );
+}
+
 // Clean-filter baseline: median of the first 3 daily readings on/after the last
 // cleaning date; with no date recorded, the best day in the series.
 function filterTrend(daily, rpm, cleanedOn) {
@@ -69,6 +134,10 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
   const check = data?.check;
   const turnoverRpm = Math.max(0, ...(config.schedules?.active || []).map((b) => b.rpm || 0)) || 2600;
   const trend = filterTrend(data?.daily || [], turnoverRpm, config.maintenance?.filterLastCleaned);
+  // Latest gauge reading typed in with a Record at the 3030 reference condition,
+  // against the clean baseline on Maintenance (clean at +8–10 psi).
+  const psiRec = [...(config.flowRecords || [])].reverse().find((r) => r.psi != null && r.rpm === 3030);
+  const cleanPsi = parseFloat(config.maintenance?.filterCleanPSI);
   const checkColor = { ok: C.ok, warn: C.stall, alert: C.warn, stale: C.faint, unknown: C.faint }[check?.status] || C.faint;
 
   return (
@@ -86,8 +155,11 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
             {latest.err ? <span style={{ font: mono(11), color: C.warn }}>meter error 0x{latest.err.toString(16)}</span> : null}
             {stale && <span style={{ font: mono(11), color: C.warn }}>stale — pad node not reporting</span>}
           </div>
-          <Spark points={data.history || []} />
-          <div style={{ font: mono(10), color: C.faint }}>last 24 h</div>
+          <DayChart points={data.history || []} bands={config.schedules?.active || []}
+            offsetMin={config.clocks?.intelliflo?.offsetMin || 0} gphByRpm={config.pump?.gphByRpm} />
+          <div style={{ font: mono(10), color: C.faint, lineHeight: 1.5 }}>
+            Last 24 h, GPM. Shaded = scheduled run (dashed = expected flow at that speed); unshaded = pump should be off. Flow in the wrong place = pump clock off.
+          </div>
         </>
       )}
 
@@ -121,6 +193,16 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
         )}
       </div>
 
+      {psiRec && (
+        <div style={{ marginTop: 6, font: mono(11.5), color: C.ink, lineHeight: 1.5 }}>
+          Filter gauge: <b>{psiRec.psi} psi</b> @ 3030 on {fmtTime(Date.parse(psiRec.date))}
+          {Number.isFinite(cleanPsi) ? (
+            <> — clean baseline {cleanPsi} psi, <b style={{ color: psiRec.psi - cleanPsi >= 8 ? C.warn : C.ok }}>+{(psiRec.psi - cleanPsi).toFixed(1)}</b>
+              {psiRec.psi - cleanPsi >= 8 ? " — time to clean." : " (clean at +8–10)."}</>
+          ) : <span style={{ color: C.faint }}> — enter the clean-baseline PSI on Maintenance to compare.</span>}
+        </div>
+      )}
+
       {records.length > 0 && (
         <div style={{ marginTop: 12 }}>
           <div style={{ font: mono(11.5), color: C.ink, fontWeight: 600 }}>Recorded measurements</div>
@@ -131,6 +213,7 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
                   <td style={{ padding: "3px 6px", color: C.faint }}>{fmtTime(Date.parse(r.date))}</td>
                   <td style={{ padding: "3px 6px" }}>{r.rpm ? `${r.rpm} RPM` : "—"}</td>
                   <td style={{ padding: "3px 6px", fontWeight: 600 }}>{r.gpm} GPM</td>
+                  <td style={{ padding: "3px 6px" }}>{r.psi != null ? `${r.psi} psi` : ""}</td>
                   <td style={{ padding: "3px 6px", color: C.faint }}>{r.label}</td>
                   <td style={{ padding: "3px 6px", color: C.faint }}>q{r.quality}</td>
                 </tr>

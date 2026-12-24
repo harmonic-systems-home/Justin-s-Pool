@@ -10,11 +10,11 @@ REPO = "Justin-s-Pool-data"
 FILE_PATH = "results.json"
 ALLOW_ORIGIN = "https://harmonic-systems-home.github.io,https://justins-pool.pages.dev"
 
-# Flow meter live readings (see worker.js). Create once, then paste the id:
-#   wrangler kv namespace create FLOW
+# Flow meter live readings (see worker.js). Namespace "justins-pool-flow", created with:
+#   wrangler kv namespace create justins-pool-flow
 [[kv_namespaces]]
 binding = "FLOW"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "ab07f8068a9342fc98a6fdebcce85d16"
 
 # Schedule check: compares recent flow with schedules.active (see worker.js).
 [triggers]

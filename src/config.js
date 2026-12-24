@@ -173,6 +173,10 @@ export const DEFAULT_CONFIG = {
   // passphrase (see Worker roles). Each: date, work{}, psi, notes, by.
   visitLog: [],
 
+  // Flow measurements recorded at the pad (pool-flow node's Record button → Worker
+  // /flow/record). Append-only; each: id, date, rpm|null, label, gpm, gph, quality.
+  flowRecords: [],
+
   history: [
     { date: "2002", what: "Waterfall CL115 12 V submersible lights installed (dated fixture).", who: "builder" },
     { date: "orig", what: "Rooftop solar heat loop + SunTouch control. Schedule sized for solar flow → ~4 turnovers/day.", who: "builder" },

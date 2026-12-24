@@ -15,8 +15,33 @@
 //              what makes the page a public, config-free demo: any visitor GETs
 //              the current data minus the two private fields. Writes are refused.
 //
-// Secrets: GH_TOKEN, FAMILY_PASSPHRASE (or POOL_PASSPHRASE), CONTRACTOR_PASSPHRASE
-// Vars (wrangler.toml): OWNER, REPO, FILE_PATH, ALLOW_ORIGIN
+// FLOW METER (pool-flow ESPHome node at the pad, authed by X-Device-Key = DEVICE_KEY):
+//   POST /flow         {gpm, quality, err}  -> latest + rolling 24 h history in KV
+//                      (FLOW binding, one key). Free-tier KV allows ~1000 writes/day,
+//                      so the node posts every 120 s (720/day).
+//   GET  /flow         public: { latest, history[] } for the site's live Flow card.
+//                      Flow numbers aren't sensitive; nothing private is in KV.
+//   SCHEDULE CHECK (cron, every 15 min): reads schedules.active + the IntelliFlo
+//                      clock offset from results.json and compares the last 15 min
+//                      of flow with what the schedule says should be running —
+//                      catches a pump clock reset by a power outage (runs at the
+//                      wrong time: cost + noise) or a pump left stopped. Result is
+//                      stored as `check` and returned by GET /flow. A pool-flow
+//                      reboot (uptime went backwards) is recorded as `lastBoot`:
+//                      the node shares the pad's power, so it marks outages.
+//   FILTER TREND (same cron, once per local day): median flow per scheduled speed
+//                      for the previous day, appended to KV `daily` (kept ~2 years).
+//                      At a fixed RPM, flow falls as the cartridge loads, so the site
+//                      plots each speed's daily median against the clean-filter
+//                      baseline. Only points where the flow matched the scheduled
+//                      speed count, so spa/waterfall sessions and anomalies drop out.
+//   POST /flow/record  {rpm|null, label, gpm, psi|null, quality, samples} -> read-modify-write
+//                      results.json: append to flowRecords, set pump.gphByRpm[rpm].
+//                      psi = the filter gauge, read by eye and typed in at the pad.
+//                      The node has already checked signal quality/errors.
+//
+// Secrets: GH_TOKEN, FAMILY_PASSPHRASE (or POOL_PASSPHRASE), CONTRACTOR_PASSPHRASE, DEVICE_KEY
+// Vars (wrangler.toml): OWNER, REPO, FILE_PATH, ALLOW_ORIGIN   Bindings: FLOW (KV)
 
 const b64encode = (str) => btoa(unescape(encodeURIComponent(str)));
 const b64decode = (b64) => decodeURIComponent(escape(atob(b64)));
@@ -32,7 +57,7 @@ function cors(env, request) {
   return {
     "Access-Control-Allow-Origin": allow,
     "Vary": "Origin",
-    "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-Pool-Auth",
     "Access-Control-Max-Age": "86400",
   };
@@ -77,10 +102,218 @@ async function readDoc(env, path) {
   return { doc: JSON.parse(b64decode(data.content)), sha: data.sha };
 }
 
+// ── flow meter ──────────────────────────────────────────────────────────────
+const HISTORY_MS = 24 * 3600 * 1000;
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const deviceOk = (request, env) => !!env.DEVICE_KEY && request.headers.get("X-Device-Key") === env.DEVICE_KEY;
+
+async function flowPost(request, env) {
+  if (!deviceOk(request, env)) return json({ error: "unauthorized" }, 401, env, request);
+  if (!env.FLOW) return json({ error: "FLOW KV binding missing" }, 500, env, request);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad body" }, 400, env, request); }
+  const gpm = num(b.gpm);
+  if (gpm == null) return json({ error: "gpm required" }, 400, env, request);
+  const ts = Date.now();
+  const point = { ts, gpm: Math.round(gpm * 10) / 10, q: num(b.quality), err: num(b.err) };
+  const up = num(b.up);
+  const state = (await env.FLOW.get("state", "json")) || { history: [] };
+  const history = (state.history || []).filter((p) => p.ts > ts - HISTORY_MS);
+  history.push(point);
+  // Uptime went backwards (or first contact) → the node restarted: likely a pad
+  // power outage, which also resets the pump clock. Record when it came back.
+  let lastBoot = state.lastBoot || null;
+  const prevUp = state.up;
+  if (up != null && (prevUp == null || up < prevUp)) lastBoot = { ts: ts - up * 1000, detected: ts };
+  await env.FLOW.put("state", JSON.stringify({ ...state, latest: point, history, up, lastBoot }));
+  return json({ ok: true }, 200, env, request);
+}
+
+async function flowGet(request, env) {
+  if (!env.FLOW) return json({ latest: null, history: [], daily: [] }, 200, env, request);
+  const [state, daily] = await Promise.all([env.FLOW.get("state", "json"), env.FLOW.get("daily", "json")]);
+  return json({ ...(state || { latest: null, history: [] }), daily: daily || [] }, 200, env, request);
+}
+
+// ── schedule check ──
+const TZ = "America/Los_Angeles";
+const OFF_GPM = 5;          // below this = pump off
+const EDGE_MIN = 10;        // ignore points this close to a band start/end (clock jitter, ramp)
+const toMin = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return h * 60 + m; };
+function localMinutes(ts) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts));
+  const g = (t) => Number(parts.find((p) => p.type === t).value);
+  return g("hour") * 60 + g("minute");
+}
+const inBand = (m, s, e) => (s <= e ? m >= s && m < e : m >= s || m < e);
+const distToEdge = (m, s, e) => Math.min(...[s, e].map((x) => Math.min(Math.abs(m - x), 1440 - Math.abs(m - x))));
+
+// What the schedule says at local minute m (real time): { rpm } or null (off), or "edge".
+function expectedAt(m, bands, offsetMin) {
+  for (const b of bands) {
+    // offsetMin = clock − real, so a band fires at real = clock − offset.
+    const s = (toMin(b.start) - offsetMin + 1440) % 1440, e = (toMin(b.end) - offsetMin + 1440) % 1440;
+    if (distToEdge(m, s, e) < EDGE_MIN) return "edge";
+    if (inBand(m, s, e)) return { rpm: b.rpm, label: b.label };
+  }
+  return null;
+}
+
+// Nearest measured speed for a flow, if the GPH table has ≥2 speeds; else null.
+function nearestRpm(gpm, gphByRpm) {
+  const pts = Object.entries(gphByRpm || {}).map(([r, gph]) => [Number(r), gph / 60]).filter(([, g]) => g > 0);
+  if (pts.length < 2) return null;
+  return pts.reduce((best, p) => (Math.abs(p[1] - gpm) < Math.abs(best[1] - gpm) ? p : best))[0];
+}
+
+export function evaluateSchedule(points, doc) {
+  const bands = doc?.schedules?.active || [];
+  const offsetMin = doc?.clocks?.intelliflo?.offsetMin || 0;
+  const gphByRpm = doc?.pump?.gphByRpm || {};
+  const issues = { offSchedule: 0, missing: 0, wrongSpeed: 0, checked: 0 };
+  let example = null;
+  for (const p of points) {
+    const exp = expectedAt(localMinutes(p.ts), bands, offsetMin);
+    if (exp === "edge") continue;
+    issues.checked++;
+    const running = p.gpm >= OFF_GPM;
+    if (!exp && running) { issues.offSchedule++; example = example || { ts: p.ts, gpm: p.gpm, expected: "off" }; }
+    else if (exp && !running) { issues.missing++; example = example || { ts: p.ts, gpm: p.gpm, expected: exp.rpm }; }
+    else if (exp && running) {
+      const seen = nearestRpm(p.gpm, gphByRpm);
+      if (seen != null && seen !== exp.rpm) { issues.wrongSpeed++; example = example || { ts: p.ts, gpm: p.gpm, expected: exp.rpm, seen }; }
+    }
+  }
+  // Two or more disagreeing points in the window = a real finding, not a blip.
+  let status = "ok", msg = "flow matches the schedule";
+  if (issues.checked === 0) { status = "unknown"; msg = "no readings to check (or only near schedule edges)"; }
+  else if (issues.offSchedule >= 2) { status = "alert"; msg = "pump running outside its schedule — pump clock reset by an outage? (or a manual/heat run)"; }
+  else if (issues.missing >= 2) { status = "alert"; msg = "pump NOT running during a scheduled run — stopped, or clock reset?"; }
+  else if (issues.wrongSpeed >= 2) { status = "warn"; msg = "pump running at a different speed than scheduled"; }
+  return { status, msg, ...issues, example };
+}
+
+const localDate = (ts) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(ts)); // YYYY-MM-DD
+const median = (a) => { const s = [...a].sort((x, y) => x - y); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+
+export function dailySummary(points, date, doc) {
+  const bands = doc?.schedules?.active || [];
+  const offsetMin = doc?.clocks?.intelliflo?.offsetMin || 0;
+  const gphByRpm = doc?.pump?.gphByRpm || {};
+  const buckets = {};
+  for (const p of points) {
+    if (localDate(p.ts) !== date || p.gpm < OFF_GPM) continue;
+    const exp = expectedAt(localMinutes(p.ts), bands, offsetMin);
+    if (!exp || exp === "edge") continue;
+    const seen = nearestRpm(p.gpm, gphByRpm);
+    if (seen != null && seen !== exp.rpm) continue; // wrong speed / valve session
+    (buckets[exp.rpm] = buckets[exp.rpm] || []).push(p.gpm);
+  }
+  const byRpm = {};
+  for (const [rpm, g] of Object.entries(buckets)) if (g.length >= 5) byRpm[rpm] = { gpm: Math.round(median(g) * 10) / 10, n: g.length };
+  return { date, byRpm };
+}
+
+async function dailyRollup(env, state, now) {
+  const today = localDate(now);
+  if (state.dailyThrough === today) return state;
+  const yesterday = localDate(now - 12 * 3600 * 1000 - (localMinutes(now) * 60 * 1000)); // a moment in yesterday
+  const { doc } = await readDoc(env, env.FILE_PATH || "results.json");
+  const summary = dailySummary(state.history || [], yesterday, doc);
+  if (Object.keys(summary.byRpm).length) {
+    const daily = ((await env.FLOW.get("daily", "json")) || []).filter((d) => d.date !== yesterday);
+    daily.push(summary);
+    await env.FLOW.put("daily", JSON.stringify(daily.slice(-730)));
+  }
+  return { ...state, dailyThrough: today };
+}
+
+async function scheduleCheck(env) {
+  if (!env.FLOW) return;
+  let state = (await env.FLOW.get("state", "json")) || {};
+  const now = Date.now();
+  const before = state.dailyThrough;
+  state = await dailyRollup(env, state, now);
+  const rolled = state.dailyThrough !== before;
+  const recent = (state.history || []).filter((p) => p.ts > now - 16 * 60 * 1000);
+  let check;
+  if (!recent.length) {
+    check = { status: "stale", msg: "no readings from the pad in 15 min — node offline or Wi-Fi down", checked: 0 };
+  } else {
+    const { doc } = await readDoc(env, env.FILE_PATH || "results.json");
+    check = evaluateSchedule(recent, doc);
+  }
+  check.at = now;
+  const prev = state.check || {};
+  // Write only when the verdict changes (keeps KV writes inside the free tier);
+  // `since` says how long the current verdict has held.
+  if (prev.status === check.status && prev.msg === check.msg) {
+    if (rolled) await env.FLOW.put("state", JSON.stringify(state));
+    return;
+  }
+  check.since = now;
+  await env.FLOW.put("state", JSON.stringify({ ...state, check }));
+}
+
+async function flowRecord(request, env, path) {
+  if (!deviceOk(request, env)) return json({ error: "unauthorized" }, 401, env, request);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad body" }, 400, env, request); }
+  const gpm = num(b.gpm);
+  if (gpm == null || gpm < 0) return json({ error: "gpm required" }, 400, env, request);
+  const rpm = Number.isInteger(b.rpm) ? b.rpm : null;
+  const now = new Date();
+  const rec = {
+    id: `flow-${now.getTime()}`,
+    date: now.toISOString(),
+    rpm,
+    label: String(b.label || "").slice(0, 60),
+    gpm: Math.round(gpm * 10) / 10,
+    gph: Math.round(gpm * 60),
+    psi: num(b.psi) != null && b.psi > 0 ? Math.round(b.psi * 10) / 10 : null,
+    quality: num(b.quality),
+    samples: num(b.samples),
+    by: "pool-flow",
+  };
+  // Read-modify-write with one retry on a stale sha (an app save landed between).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { doc, sha } = await readDoc(env, path);
+    const d = doc || {};
+    d.flowRecords = [...(d.flowRecords || []), rec];
+    if (rpm != null) {
+      d.pump = d.pump || {};
+      d.pump.gphByRpm = { ...(d.pump.gphByRpm || {}), [rpm]: rec.gph };
+      d.pump.gphProv = { status: "measured", date: rec.date.slice(0, 10), note: "pad flow meter, 30 s average (pool-flow Record)" };
+    }
+    const what = rpm != null ? `${rpm} RPM` : (rec.label || "valve test");
+    const psiTxt = rec.psi != null ? `, ${rec.psi} psi` : "";
+    const put = { message: `Flow record: ${what} → ${rec.gpm} GPM${psiTxt} (by pool-flow)`, content: b64encode(JSON.stringify(d, null, 2)) };
+    if (sha) put.sha = sha;
+    const res = await gh(env, path, { method: "PUT", body: JSON.stringify(put) });
+    if (res.ok) return json({ ok: true, record: rec }, 200, env, request);
+    if (res.status !== 409 && res.status !== 422) return json({ error: "github", status: res.status }, 502, env, request);
+  }
+  return json({ error: "conflict" }, 409, env, request);
+}
+
 export default {
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(scheduleCheck(env));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(env, request) });
+    if (url.pathname === "/flow" || url.pathname === "/flow/record") {
+      try {
+        if (url.pathname === "/flow" && request.method === "GET") return await flowGet(request, env);
+        if (url.pathname === "/flow" && request.method === "POST") return await flowPost(request, env);
+        if (url.pathname === "/flow/record" && request.method === "POST") return await flowRecord(request, env, env.FILE_PATH || "results.json");
+        return json({ error: "method" }, 405, env, request);
+      } catch (e) {
+        return json({ error: String(e.message || e) }, 502, env, request);
+      }
+    }
     if (url.pathname !== "/data") return json({ error: "not found" }, 404, env, request);
 
     const role = roleFor(request.headers.get("X-Pool-Auth") || "", env); // "family" | "contractor" | null

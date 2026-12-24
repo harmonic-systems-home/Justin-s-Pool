@@ -40,6 +40,9 @@
 //                      psi = the filter gauge, read by eye and typed in at the pad.
 //                      The node has already checked signal quality/errors.
 //
+// FIRMWARE: GET /fw/<DEVICE_KEY>/<pool-flow|pool-display>/{manifest.json,firmware.bin}
+//                      serves the boards' self-update from KV (see firmware() below).
+//
 // Secrets: GH_TOKEN, FAMILY_PASSPHRASE (or POOL_PASSPHRASE), CONTRACTOR_PASSPHRASE, DEVICE_KEY
 // Vars (wrangler.toml): OWNER, REPO, FILE_PATH, ALLOW_ORIGIN   Bindings: FLOW (KV)
 
@@ -255,6 +258,23 @@ async function scheduleCheck(env) {
   await env.FLOW.put("state", JSON.stringify({ ...state, check }));
 }
 
+// ── firmware for the pad boards' self-update ──
+// GET /fw/<DEVICE_KEY>/<device>/manifest.json and …/firmware.bin, from KV keys
+// fw:<device>:manifest and fw:<device>:bin, which pool-pad-controller's
+// tools/release.sh writes with wrangler. The key is in the path because ESPHome's
+// update check can't send headers; the firmware holds the Wi-Fi password, so it
+// is never served without it.
+const FW_DEVICES = new Set(["pool-flow", "pool-display"]);
+async function firmware(env, key, device, file) {
+  if (!env.DEVICE_KEY || key !== env.DEVICE_KEY || !FW_DEVICES.has(device) || !env.FLOW) return new Response("not found", { status: 404 });
+  if (file === "manifest.json") {
+    const m = await env.FLOW.get(`fw:${device}:manifest`);
+    return m ? new Response(m, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }) : new Response("no release", { status: 404 });
+  }
+  const bin = await env.FLOW.get(`fw:${device}:bin`, "arrayBuffer");
+  return bin ? new Response(bin, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } }) : new Response("no release", { status: 404 });
+}
+
 async function flowRecord(request, env, path) {
   if (!deviceOk(request, env)) return json({ error: "unauthorized" }, 401, env, request);
   let b;
@@ -304,6 +324,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(env, request) });
+    const fw = url.pathname.match(/^\/fw\/([^/]+)\/([^/]+)\/(manifest\.json|firmware\.bin)$/);
+    if (fw && request.method === "GET") return await firmware(env, fw[1], fw[2], fw[3]);
     if (url.pathname === "/flow" || url.pathname === "/flow/record") {
       try {
         if (url.pathname === "/flow" && request.method === "GET") return await flowGet(request, env);

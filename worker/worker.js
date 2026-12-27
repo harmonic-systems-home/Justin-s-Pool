@@ -35,8 +35,9 @@
 //                      plots each speed's daily median against the clean-filter
 //                      baseline. Only points where the flow matched the scheduled
 //                      speed count, so spa/waterfall sessions and anomalies drop out.
-//   POST /flow/record  {rpm|null, label, gpm, psi|null, quality, samples} -> read-modify-write
-//                      results.json: append to flowRecords, set pump.gphByRpm[rpm].
+//   POST /flow/record  {rpm|null, setup, label, gpm, psi|null, quality, samples} -> read-modify-write
+//                      results.json: append to flowRecords; a Normal-setup Record (or one with no
+//                      setup, from older firmware) also sets pump.gphByRpm[rpm].
 //                      psi = the filter gauge, read by eye and typed in at the pad.
 //                      The node has already checked signal quality/errors.
 //
@@ -275,6 +276,9 @@ async function firmware(env, key, device, file) {
   return bin ? new Response(bin, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } }) : new Response("no release", { status: 404 });
 }
 
+// The reference valve setup (pad POOL, deck SPLIT). Records from older firmware carry no setup.
+const isNormalSetup = (setup) => !setup || setup.startsWith("Normal");
+
 async function flowRecord(request, env, path) {
   if (!deviceOk(request, env)) return json({ error: "unauthorized" }, 401, env, request);
   let b;
@@ -287,6 +291,7 @@ async function flowRecord(request, env, path) {
     id: `flow-${now.getTime()}`,
     date: now.toISOString(),
     rpm,
+    setup: String(b.setup || "").slice(0, 40),
     label: String(b.label || "").slice(0, 60),
     gpm: Math.round(gpm * 10) / 10,
     gph: Math.round(gpm * 60),
@@ -300,12 +305,12 @@ async function flowRecord(request, env, path) {
     const { doc, sha } = await readDoc(env, path);
     const d = doc || {};
     d.flowRecords = [...(d.flowRecords || []), rec];
-    if (rpm != null) {
+    if (rpm != null && isNormalSetup(rec.setup)) {
       d.pump = d.pump || {};
       d.pump.gphByRpm = { ...(d.pump.gphByRpm || {}), [rpm]: rec.gph };
       d.pump.gphProv = { status: "measured", date: rec.date.slice(0, 10), note: "pad flow meter, 30 s average (pool-flow Record)" };
     }
-    const what = rpm != null ? `${rpm} RPM` : (rec.label || "valve test");
+    const what = (rpm != null ? `${rpm} RPM` : (rec.label || "valve test")) + (rec.setup ? `, ${rec.setup.split(":")[0]}` : "");
     const psiTxt = rec.psi != null ? `, ${rec.psi} psi` : "";
     const put = { message: `Flow record: ${what} → ${rec.gpm} GPM${psiTxt} (by pool-flow)`, content: b64encode(JSON.stringify(d, null, 2)) };
     if (sha) put.sha = sha;

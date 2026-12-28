@@ -31,18 +31,39 @@ export const bandCost = (b, rate, pump) => bandKWh(b, pump) * rate;
 export const kWhPerDay = (schedule, pump) =>
   schedule.reduce((t, s) => t + bandKWh(s, pump), 0);
 
-// Flow ∝ RPM. Anchor back-solved from the handoff's ~62k gal/day current
-// schedule (~0.02 GPM per RPM ⇒ 3250 RPM ≈ 65 GPM, 1350 ≈ 27 GPM).
-export const gpmAtRpm = (rpm, gpmPerRpm = 0.02) => rpm * gpmPerRpm;
+// Flow at an RPM. `flow` is either the pump config or a bare GPM-per-RPM number.
+// With the pump config, MEASURED flow (pump.gphByRpm, from the pad flow meter's
+// Records) wins: an exact speed uses its reading, a speed between two readings
+// is interpolated, and one outside them scales ∝ RPM from the nearest reading.
+// With no readings it falls back to flow ∝ RPM (pump.gpmPerRpm, default 0.02,
+// back-solved from the handoff's ~62k gal/day; the meter showed that ~3× high).
+function measuredGpm(rpm, gphByRpm) {
+  const pts = Object.entries(gphByRpm || {})
+    .map(([r, g]) => [+r, +g / 60]).filter(([r, g]) => r > 0 && g > 0).sort((a, b) => a[0] - b[0]);
+  if (!pts.length) return null;
+  const hit = pts.find(([r]) => r === rpm);
+  if (hit) return hit[1];
+  if (rpm < pts[0][0]) return pts[0][1] * rpm / pts[0][0];
+  const last = pts[pts.length - 1];
+  if (rpm > last[0]) return last[1] * rpm / last[0];
+  const i = pts.findIndex(([r]) => r > rpm);
+  const [r0, g0] = pts[i - 1], [r1, g1] = pts[i];
+  return g0 + (g1 - g0) * (rpm - r0) / (r1 - r0);
+}
+export const flowIsMeasured = (pump) => measuredGpm(1, pump?.gphByRpm) != null;
+export function gpmAtRpm(rpm, flow = 0.02) {
+  if (typeof flow === "number") return rpm * flow;
+  return measuredGpm(rpm, flow?.gphByRpm) ?? rpm * (flow?.gpmPerRpm ?? 0.02);
+}
 
 // Gallons moved per day by a schedule, and turnovers against a volume.
-export const galPerDay = (schedule, gpmPerRpm = 0.02) =>
-  schedule.reduce((t, s) => t + gpmAtRpm(s.rpm, gpmPerRpm) * 60 * s.hours, 0);
-export const turnovers = (schedule, gal, gpmPerRpm = 0.02) =>
-  gal > 0 ? galPerDay(schedule, gpmPerRpm) / gal : 0;
-export const galPerKWh = (schedule, gpmPerRpm = 0.02) => {
-  const k = kWhPerDay(schedule);
-  return k > 0 ? galPerDay(schedule, gpmPerRpm) / k : 0;
+export const galPerDay = (schedule, flow = 0.02) =>
+  schedule.reduce((t, s) => t + gpmAtRpm(s.rpm, flow) * 60 * s.hours, 0);
+export const turnovers = (schedule, gal, flow = 0.02) =>
+  gal > 0 ? galPerDay(schedule, flow) / gal : 0;
+export const galPerKWh = (schedule, flow = 0.02) => {
+  const k = kWhPerDay(schedule, typeof flow === "number" ? undefined : flow);
+  return k > 0 ? galPerDay(schedule, flow) / k : 0;
 };
 
 // Flat blended $/kWh, editable in the UI. Back-solved from the handoff's own

@@ -136,7 +136,7 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
   const trend = filterTrend(data?.daily || [], turnoverRpm, config.maintenance?.filterLastCleaned);
   // Latest gauge reading typed in with a Record at the 3030 reference condition,
   // against the clean baseline on Maintenance (clean at +8–10 psi).
-  const psiRec = [...(config.flowRecords || [])].reverse().find((r) => r.psi != null && r.rpm === 3030);
+  const psiRec = [...(config.flowRecords || [])].reverse().find((r) => r.psi != null && r.rpm === 3030 && (!r.setup || r.setup.startsWith("Normal")));
   const cleanPsi = parseFloat(config.maintenance?.filterCleanPSI);
   const checkColor = { ok: C.ok, warn: C.stall, alert: C.warn, stale: C.faint, unknown: C.faint }[check?.status] || C.faint;
 
@@ -212,6 +212,7 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
                 <tr key={r.id} style={{ borderBottom: `1px solid ${C.pad}` }}>
                   <td style={{ padding: "3px 6px", color: C.faint }}>{fmtTime(Date.parse(r.date))}</td>
                   <td style={{ padding: "3px 6px" }}>{r.rpm ? `${r.rpm} RPM` : "—"}</td>
+                  <td style={{ padding: "3px 6px" }}>{r.setup ? r.setup.split(":")[0] : ""}</td>
                   <td style={{ padding: "3px 6px", fontWeight: 600 }}>{r.gpm} GPM</td>
                   <td style={{ padding: "3px 6px" }}>{r.psi != null ? `${r.psi} psi` : ""}</td>
                   <td style={{ padding: "3px 6px", color: C.faint }}>{r.label}</td>

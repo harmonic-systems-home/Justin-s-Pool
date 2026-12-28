@@ -20,10 +20,10 @@ const SUMMER_MID = [[H(12), H(17)], [H(20), H(24)]];
 const EV = [0, H(6)];
 const within = (m, [a, b]) => m >= a && m < b;
 
-// SMUD summer = Jun 1–Sep 30. `month` is 0-indexed (May=4 … Sep=8).
+// SMUD summer = Jun 1–Sep 30. `month` is 0-indexed (May=4 … Sep=8); default = this month.
 export function effectiveSeason(rates, month) {
   if (rates.season === "summer" || rates.season === "winter") return rates.season;
-  const m = month ?? 6;
+  const m = month ?? new Date().getMonth();
   return m >= 5 && m <= 8 ? "summer" : "winter";
 }
 

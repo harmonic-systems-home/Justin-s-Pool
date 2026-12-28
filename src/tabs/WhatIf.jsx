@@ -16,7 +16,6 @@ const PROP_BOOSTER = { start: "09:30", end: "11:30" };
 export default function WhatIf({ config, update, now }) {
   const proposed = config.schedules.proposed;
   const rates = config.rates.electric;
-  const gpr = config.pump.gpmPerRpm;
   const gal = poolGal(config);
   const f = config.valves.splitFraction.val;
 
@@ -28,8 +27,8 @@ export default function WhatIf({ config, update, now }) {
   const pump = config.pump;
   const metrics = (sched) => {
     const cost = scheduleTOU(sched, rates, pump).cost;
-    const to = turnovers(sched, gal, gpr);
-    return { kwh: kWhPerDay(sched, pump), mo: cost * 30, to, poolTo: to * (1 - f), gpkwh: galPerKWh(sched, gpr) };
+    const to = turnovers(sched, gal, pump);
+    return { kwh: kWhPerDay(sched, pump), mo: cost * 30, to, poolTo: to * (1 - f), gpkwh: galPerKWh(sched, pump) };
   };
   const a = metrics(active), p = metrics(proposed);
 

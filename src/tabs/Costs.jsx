@@ -1,6 +1,6 @@
 import React from "react";
 import { C, mono, cond, Card, Badge, NumField, money, Sensitive } from "../ui.jsx";
-import { kWhPerDay, galPerDay, turnovers, galPerKWh } from "../energy.js";
+import { kWhPerDay, galPerDay, turnovers, galPerKWh, flowIsMeasured } from "../energy.js";
 import { scheduleTOU, bandTOU, effectiveSeason, PERIOD_STYLE } from "../tou.js";
 import { toRealBands } from "../schedule.js";
 import { poolGal } from "../config.js";
@@ -22,15 +22,14 @@ export default function Costs({ config, update, authed }) {
   const rates = config.rates.electric;
   const gas = config.rates.gas;
   const pump = config.pump;
-  const gpr = config.pump.gpmPerRpm;
   const gal = poolGal(config);
   const season = effectiveSeason(rates);
 
   const tou = scheduleTOU(activeReal, rates, pump, season);
   const kwh = kWhPerDay(active, pump);
-  const gpd = galPerDay(active, gpr);
-  const to = turnovers(active, gal, gpr);
-  const gpkwh = galPerKWh(active, gpr);
+  const gpd = galPerDay(active, pump);
+  const to = turnovers(active, gal, pump);
+  const gpkwh = galPerKWh(active, pump);
 
   const setSeason = (v) => update((d) => { d.rates.electric.season = v; });
   const setRate = (path, v) => update((d) => {
@@ -112,7 +111,7 @@ export default function Costs({ config, update, authed }) {
           <Stat label="Water moved" value={`${Math.round(gpd).toLocaleString()} gal/day`} />
         </div>
         <div style={{ font: mono(10.5), color: C.faint, marginTop: 8, lineHeight: 1.5 }}>
-          Turnover from flow ∝ RPM ({config.pump.gpmPerRpm} GPM/RPM, est) against pool volume {gal.toLocaleString()} gal. <b>4× turnovers is the fingerprint of the removed solar's flow needs, not a water-quality spec</b> (1.0/day is the residential standard). Monthly = weekday $/day × 30 (a slight overestimate — weekends are all off-peak).
+          Turnover from {flowIsMeasured(pump) ? "the pad flow meter's measured GPM per speed (interpolated between measured speeds)" : `flow ∝ RPM (${pump.gpmPerRpm} GPM/RPM, est)`} against pool volume {gal.toLocaleString()} gal (est ±15%). <b>4× turnovers is the fingerprint of the removed solar's flow needs, not a water-quality spec</b> (1.0/day is the residential standard). Monthly = weekday $/day × 30 (a slight overestimate — weekends are all off-peak).
         </div>
       </Card>
 

@@ -184,7 +184,9 @@ export function evaluateSchedule(points, doc) {
     if (!exp && running) { issues.offSchedule++; example = example || { ts: p.ts, gpm: p.gpm, expected: "off" }; }
     else if (exp && !running) { issues.missing++; example = example || { ts: p.ts, gpm: p.gpm, expected: exp.rpm }; }
     else if (exp && running) {
-      const seen = nearestRpm(p.gpm, gphByRpm);
+      // Only judge speed when the scheduled speed has its own measured GPH;
+      // otherwise the nearest measured speed is a guess (2600 read as 3030).
+      const seen = gphByRpm[exp.rpm] ? nearestRpm(p.gpm, gphByRpm) : null;
       if (seen != null && seen !== exp.rpm) { issues.wrongSpeed++; example = example || { ts: p.ts, gpm: p.gpm, expected: exp.rpm, seen }; }
     }
   }
@@ -209,7 +211,7 @@ export function dailySummary(points, date, doc) {
     if (localDate(p.ts) !== date || p.gpm < OFF_GPM) continue;
     const exp = expectedAt(localMinutes(p.ts), bands, offsetMin);
     if (!exp || exp === "edge") continue;
-    const seen = nearestRpm(p.gpm, gphByRpm);
+    const seen = gphByRpm[exp.rpm] ? nearestRpm(p.gpm, gphByRpm) : null; // unmeasured speed: can't judge
     if (seen != null && seen !== exp.rpm) continue; // wrong speed / valve session
     (buckets[exp.rpm] = buckets[exp.rpm] || []).push(p.gpm);
   }

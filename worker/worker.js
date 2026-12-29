@@ -16,7 +16,9 @@
 //              the current data minus the two private fields. Writes are refused.
 //
 // FLOW METER (pool-flow ESPHome node at the pad, authed by X-Device-Key = DEVICE_KEY):
-//   POST /flow         {gpm, quality, err}  -> latest + rolling 24 h history in KV
+//   POST /flow         {gpm, quality, err, up, [rpm, w, perr, pclk]} -> latest + rolling
+//                      24 h history in KV. rpm/w/perr/pclk = the pump's own report
+//                      (RPM, Watts, error, clock "HH:MM"), present when it answers.
 //                      (FLOW binding, one key). Free-tier KV allows ~1000 writes/day
 //                      per account and the node posts every 120 s (720/day), so a post
 //                      is only saved when the flow moved >= SAVE_DELTA_GPM from the
@@ -124,6 +126,8 @@ export function worthSaving(p, last) {
   if (p.ts - last.ts >= HEARTBEAT_MS) return true;
   if (Math.abs(p.gpm - last.gpm) >= SAVE_DELTA_GPM) return true;
   if ((p.err ?? 0) !== (last.err ?? 0)) return true;
+  if ((p.rpm ?? null) !== (last.rpm ?? null) && Math.abs((p.rpm ?? 0) - (last.rpm ?? 0)) >= 20) return true;
+  if ((p.perr ?? 0) !== (last.perr ?? 0)) return true;
   if ((p.q != null && p.q < LOW_Q) !== (last.q != null && last.q < LOW_Q)) return true;
   return false;
 }
@@ -137,6 +141,14 @@ async function flowPost(request, env) {
   if (gpm == null) return json({ error: "gpm required" }, 400, env, request);
   const ts = Date.now();
   const point = { ts, gpm: Math.round(gpm * 10) / 10, q: num(b.quality), err: num(b.err) };
+  // The pump's own report over RS-485 (pad board reads it on the shared bus), when answering.
+  const rpm = num(b.rpm);
+  if (rpm != null) {
+    point.rpm = Math.round(rpm);
+    if (num(b.w) != null) point.w = Math.round(num(b.w));
+    if (num(b.perr) != null) point.perr = num(b.perr);
+    if (typeof b.pclk === "string" && /^\d\d:\d\d$/.test(b.pclk)) point.pclk = b.pclk;
+  }
   const up = num(b.up);
   const state = (await env.FLOW.get("state", "json")) || { history: [] };
   // Uptime went backwards (or first contact) → the node restarted: likely a pad

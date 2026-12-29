@@ -116,7 +116,7 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const deviceOk = (request, env) => !!env.DEVICE_KEY && request.headers.get("X-Device-Key") === env.DEVICE_KEY;
 
 const SAVE_DELTA_GPM = 0.5;          // steady flow wanders ±0.2
-const HEARTBEAT_MS = 6 * 60 * 1000;  // ≥2 points per 16-min schedule-check window
+const HEARTBEAT_MS = 5.5 * 60 * 1000; // posts are 120 s apart with jitter: saves every 3rd (6 min)
 const LOW_Q = 60;                    // signal quality below this = poor coupling
 
 export function worthSaving(p, last) {

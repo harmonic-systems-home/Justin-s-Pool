@@ -17,8 +17,12 @@
 //
 // FLOW METER (pool-flow ESPHome node at the pad, authed by X-Device-Key = DEVICE_KEY):
 //   POST /flow         {gpm, quality, err}  -> latest + rolling 24 h history in KV
-//                      (FLOW binding, one key). Free-tier KV allows ~1000 writes/day,
-//                      so the node posts every 120 s (720/day).
+//                      (FLOW binding, one key). Free-tier KV allows ~1000 writes/day
+//                      per account and the node posts every 120 s (720/day), so a post
+//                      is only saved when the flow moved >= SAVE_DELTA_GPM from the
+//                      last saved point, the error code or signal state changed, the
+//                      node rebooted, or HEARTBEAT_MS passed (pump off = a run of
+//                      exact zeros). ~150-300 writes/day instead of ~800.
 //   GET  /flow         public: { latest, history[] } for the site's live Flow card.
 //                      Flow numbers aren't sensitive; nothing private is in KV.
 //   SCHEDULE CHECK (cron, every 15 min): reads schedules.active + the IntelliFlo
@@ -111,6 +115,19 @@ const HISTORY_MS = 24 * 3600 * 1000;
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const deviceOk = (request, env) => !!env.DEVICE_KEY && request.headers.get("X-Device-Key") === env.DEVICE_KEY;
 
+const SAVE_DELTA_GPM = 0.5;          // steady flow wanders ±0.2
+const HEARTBEAT_MS = 6 * 60 * 1000;  // ≥2 points per 16-min schedule-check window
+const LOW_Q = 60;                    // signal quality below this = poor coupling
+
+export function worthSaving(p, last) {
+  if (!last) return true;
+  if (p.ts - last.ts >= HEARTBEAT_MS) return true;
+  if (Math.abs(p.gpm - last.gpm) >= SAVE_DELTA_GPM) return true;
+  if ((p.err ?? 0) !== (last.err ?? 0)) return true;
+  if ((p.q != null && p.q < LOW_Q) !== (last.q != null && last.q < LOW_Q)) return true;
+  return false;
+}
+
 async function flowPost(request, env) {
   if (!deviceOk(request, env)) return json({ error: "unauthorized" }, 401, env, request);
   if (!env.FLOW) return json({ error: "FLOW KV binding missing" }, 500, env, request);
@@ -122,15 +139,17 @@ async function flowPost(request, env) {
   const point = { ts, gpm: Math.round(gpm * 10) / 10, q: num(b.quality), err: num(b.err) };
   const up = num(b.up);
   const state = (await env.FLOW.get("state", "json")) || { history: [] };
-  const history = (state.history || []).filter((p) => p.ts > ts - HISTORY_MS);
-  history.push(point);
   // Uptime went backwards (or first contact) → the node restarted: likely a pad
   // power outage, which also resets the pump clock. Record when it came back.
   let lastBoot = state.lastBoot || null;
   const prevUp = state.up;
-  if (up != null && (prevUp == null || up < prevUp)) lastBoot = { ts: ts - up * 1000, detected: ts };
+  const booted = up != null && (prevUp == null || up < prevUp);
+  if (booted) lastBoot = { ts: ts - up * 1000, detected: ts };
+  if (!booted && !worthSaving(point, state.latest)) return json({ ok: true, saved: false }, 200, env, request);
+  const history = (state.history || []).filter((p) => p.ts > ts - HISTORY_MS);
+  history.push(point);
   await env.FLOW.put("state", JSON.stringify({ ...state, latest: point, history, up, lastBoot }));
-  return json({ ok: true }, 200, env, request);
+  return json({ ok: true, saved: true }, 200, env, request);
 }
 
 async function flowGet(request, env) {

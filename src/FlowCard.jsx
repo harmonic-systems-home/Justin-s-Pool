@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { C, mono, cond, Card } from "./ui.jsx";
 import { DEFAULT_WORKER_URL } from "./sync.js";
+import { poolGal } from "./config.js";
 
 // Live readings from the pad flow meter (pool-flow ESPHome node → Worker /flow).
 // Three jobs:
@@ -116,6 +117,22 @@ function DayChart({ points, bands, offsetMin, gphByRpm }) {
   );
 }
 
+// Gallons pumped in the last 24 h from the flow history. The Worker saves a point
+// only when flow changes (or every ~6 min), so each reading holds until the next;
+// a gap over 10 min (node offline) counts no more than 10 min. null when the
+// history covers under 20 h, e.g. right after a Worker reset.
+function gallons24h(points) {
+  const t1 = Date.now(), t0 = t1 - 24 * 3600 * 1000;
+  const pts = points.filter((p) => p.ts >= t0);
+  if (!pts.length || t1 - pts[0].ts < 20 * 3600 * 1000) return null;
+  let gal = 0;
+  pts.forEach((p, i) => {
+    const next = i + 1 < pts.length ? pts[i + 1].ts : t1;
+    gal += p.gpm * Math.min(next - p.ts, 10 * 60000) / 60000;
+  });
+  return gal;
+}
+
 // Clean-filter baseline: median of the first 3 daily readings on/after the last
 // cleaning date; with no date recorded, the best day in the series.
 function filterTrend(daily, rpm, cleanedOn) {
@@ -155,6 +172,9 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
   // against the clean baseline on Maintenance (clean at +8–10 psi).
   const psiRec = [...(config.flowRecords || [])].reverse().find((r) => r.psi != null && r.rpm === 3030 && (!r.setup || r.setup.startsWith("Normal")));
   const cleanPsi = parseFloat(config.maintenance?.filterCleanPSI);
+  const gal24 = gallons24h(data?.history || []);
+  const vol = poolGal(config);
+  const turns = gal24 != null && vol > 0 ? gal24 / vol : null;
   const checkColor = { ok: C.ok, warn: C.stall, alert: C.warn, stale: C.faint, unknown: C.faint }[check?.status] || C.faint;
 
   return (
@@ -171,6 +191,11 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
             {latest.rpm > 0 && (
               <span style={{ font: mono(12), color: C.ink }}>
                 {latest.rpm} RPM{latest.w != null && <> · <b style={{ color: W_COLOR }}>{latest.w} W</b></>}
+              </span>
+            )}
+            {turns != null && (
+              <span style={{ font: mono(12), color: C.ink }} title={`${Math.round(gal24).toLocaleString()} gal pumped in the last 24 h ÷ ${vol.toLocaleString()} gal pool (estimated volume)`}>
+                {turns.toFixed(1)} turnovers/day
               </span>
             )}
             <span style={{ font: mono(11), color: latest.q != null && latest.q < 60 ? C.warn : C.faint }}>signal {latest.q ?? "—"}</span>

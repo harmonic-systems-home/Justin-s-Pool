@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { C, mono, cond, Card } from "./ui.jsx";
 import { DEFAULT_WORKER_URL } from "./sync.js";
 import { poolGal } from "./config.js";
+import { SWEEP } from "./sweep.js";
 
 // Live readings from the pad flow meter (pool-flow ESPHome node → Worker /flow).
 // Three jobs:
@@ -117,6 +118,47 @@ function DayChart({ points, bands, offsetMin, gphByRpm }) {
   );
 }
 
+// GPM and Watts against RPM from the 12-29 speed sweep, same axes style as the
+// day chart (GPM left, Watts right on matching gridlines). Rings = the pump right
+// now, so a restriction shows as the ring sitting below the sweep line.
+function SweepChart({ now }) {
+  const W = 300, H = 170, L = 24, R = 32, T = 16, B = 18;
+  const pts = SWEEP.points, rMin = 0, rMax = 3500;
+  const yMax = 60, step = 10, wStep = niceStep((Math.max(...pts.map((p) => p.w)) * 1.05) / (yMax / step));
+  const x = (r) => L + ((r - rMin) / (rMax - rMin)) * (W - L - R);
+  const y = (g) => T + (1 - g / yMax) * (H - T - B);
+  const yw = (w) => y((w / wStep) * step);
+  const line = (f) => pts.map((p, i) => `${i ? "L" : "M"}${x(p.rpm).toFixed(1)},${f(p).toFixed(1)}`).join("");
+  const yTicks = []; for (let g = 0; g < yMax; g += step) yTicks.push(g);
+  const live = now && now.rpm > 0;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", marginTop: 6 }} role="img" aria-label="Flow and power against pump speed, from the 12-29 sweep">
+      <text x={L} y={T - 4} style={{ font: mono(9.5) }} fill={C.faint}>Speed sweep 12-29</text>
+      {yTicks.map((g) => (
+        <g key={g}>
+          <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} stroke={C.pipe} strokeWidth="0.6" />
+          <text x={L - 4} y={y(g) + 3} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>{g}</text>
+          <text x={W - R + 4} y={y(g) + 3} textAnchor="start" style={{ font: mono(9.5) }} fill={W_COLOR}>{(g / step) * wStep}</text>
+        </g>
+      ))}
+      {[1000, 2000, 3000].map((r) => (
+        <g key={r}>
+          <line x1={x(r)} x2={x(r)} y1={T} y2={H - B} stroke={C.pipe} strokeWidth="0.6" />
+          <text x={x(r)} y={H - 5} textAnchor="middle" style={{ font: mono(9.5) }} fill={C.faint}>{r}</text>
+        </g>
+      ))}
+      <text x={W - R} y={H - 5} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>RPM</text>
+      <text x={W - R + 4} y={T - 4} textAnchor="start" style={{ font: mono(9.5) }} fill={W_COLOR}>W</text>
+      <path d={line((p) => yw(p.w))} fill="none" stroke={W_COLOR} strokeWidth="1.3" opacity="0.85" />
+      <path d={line((p) => y(p.gpm))} fill="none" stroke={C.flow} strokeWidth="2.2" strokeLinejoin="round" />
+      {pts.map((p) => <circle key={p.rpm} cx={x(p.rpm)} cy={y(p.gpm)} r="1.8" fill={C.flow} />)}
+      {live && <circle cx={x(now.rpm)} cy={y(now.gpm)} r="4.5" fill="none" stroke={C.flow} strokeWidth="1.6" />}
+      {live && now.w != null && <circle cx={x(now.rpm)} cy={yw(now.w)} r="4.5" fill="none" stroke={W_COLOR} strokeWidth="1.6" />}
+      {live && <text x={x(now.rpm) + 7} y={y(now.gpm) + 12} textAnchor="start" style={{ font: mono(9.5) }} fill={C.ink}>now</text>}
+    </svg>
+  );
+}
+
 // Gallons pumped in the last 24 h from the flow history. The Worker saves a point
 // only when flow changes (or every ~6 min), so each reading holds until the next;
 // a gap over 10 min (node offline) counts no more than 10 min. null when the
@@ -202,10 +244,18 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
             {latest.err ? <span style={{ font: mono(11), color: C.warn }}>meter error 0x{latest.err.toString(16)}</span> : null}
             {stale && <span style={{ font: mono(11), color: C.warn }}>stale — pad node not reporting</span>}
           </div>
-          <DayChart points={data.history || []} bands={config.schedules?.active || []}
-            offsetMin={config.clocks?.intelliflo?.offsetMin || 0} gphByRpm={config.pump?.gphByRpm} />
+          <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-start" }}>
+            <div style={{ flex: "1.4 1 420px", maxWidth: 640 }}>
+              <DayChart points={data.history || []} bands={config.schedules?.active || []}
+                offsetMin={config.clocks?.intelliflo?.offsetMin || 0} gphByRpm={config.pump?.gphByRpm} />
+            </div>
+            <div style={{ flex: "1 1 300px", maxWidth: 457 }}>
+              <SweepChart now={stale ? null : latest} />
+            </div>
+          </div>
           <div style={{ font: mono(10), color: C.faint, lineHeight: 1.5 }}>
             Last 24 h: <span style={{ color: C.flow }}>GPM</span> (left){(data.history || []).some((p) => p.w != null) && <>, <span style={{ color: W_COLOR }}>pump Watts</span> (right, the pump's own reading)</>}. Shaded = scheduled run (dashed = expected flow at that speed); unshaded = pump should be off. Flow in the wrong place = pump clock off.
+            {" "}Right: flow and power at each speed in the 12-29 sweep (normal valves); rings = right now. A ring below the line = less flow or power than the sweep at that speed.
           </div>
         </>
       )}

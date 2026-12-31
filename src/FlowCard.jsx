@@ -14,7 +14,8 @@ import { SWEEP } from "./sweep.js";
 //      baseline. Flow at a fixed RPM falls as the cartridge loads.
 // Plus the flowRecords written by the node's Record button.
 
-const CLEAN_AT = 0.85; // suggest cleaning when flow is below 85% of the clean baseline
+const CLEAN_AT = 0.85;
+const PRIME_SLOW_S = 40; // priming longer than this is flagged (sealed lid: ~25 s) // suggest cleaning when flow is below 85% of the clean baseline
 const ago = (ts) => {
   const m = Math.round((Date.now() - ts) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
@@ -297,6 +298,27 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
             <> — clean baseline {cleanPsi} psi, <b style={{ color: psiRec.psi - cleanPsi >= 8 ? C.warn : C.ok }}>+{(psiRec.psi - cleanPsi).toFixed(1)}</b>
               {psiRec.psi - cleanPsi >= 8 ? " — time to clean." : " (clean at +8–10)."}</>
           ) : <span style={{ color: C.faint }}> — enter the clean-baseline PSI on Maintenance to compare.</span>}
+        </div>
+      )}
+
+      {data?.starts?.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ font: mono(11.5), color: C.ink, fontWeight: 600 }}>Pump starts <span style={{ color: C.faint, fontWeight: 500 }}>— priming at 3450 RPM until the pump senses water. About 25 s when the lid is sealed (12-29); longer, or creeping up day to day, = air getting in on the suction side.</span></div>
+          <table style={{ borderCollapse: "collapse", width: "100%", font: mono(11), color: C.ink }}>
+            <tbody>
+              {[...data.starts].reverse().slice(0, 10).map((s) => (
+                <tr key={s.ts} style={{ borderBottom: `1px solid ${C.pad}` }}>
+                  <td style={{ padding: "3px 6px", color: C.faint }}>{fmtTime(s.ts)}</td>
+                  <td style={{ padding: "3px 6px" }}>{s.rpm ? `${s.rpm} RPM run` : ""}</td>
+                  <td style={{ padding: "3px 6px", fontWeight: 600, color: s.prime > PRIME_SLOW_S ? C.warn : C.ink }}>
+                    {s.prime > 0 ? `primed ${s.prime} s` : s.prime < 0 ? "ran at 3450 (no prime)" : "no prime"}
+                  </td>
+                  <td style={{ padding: "3px 6px" }}>{s.flow >= 0 ? `flow after ${s.flow} s` : "no flow seen"}</td>
+                  <td style={{ padding: "3px 6px", color: C.faint }}>{s.prime > 0 && s.wmax ? `${s.wmin}–${s.wmax} W priming` : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 

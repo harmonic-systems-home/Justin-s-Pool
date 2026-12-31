@@ -16,9 +16,11 @@
 //              the current data minus the two private fields. Writes are refused.
 //
 // FLOW METER (pool-flow ESPHome node at the pad, authed by X-Device-Key = DEVICE_KEY):
-//   POST /flow         {gpm, quality, err, up, [rpm, w, perr, pclk]} -> latest + rolling
+//   POST /flow         {gpm, quality, err, up, [rpm, w, perr, pclk], [st]} -> latest + rolling
 //                      24 h history in KV. rpm/w/perr/pclk = the pump's own report
 //                      (RPM, Watts, error, clock "HH:MM"), present when it answers.
+//                      st = the last timed pump start {ago s, prime s, flow s, wmin,
+//                      wmax, rpm}; kept once per start in state.starts (about a month).
 //                      (FLOW binding, one key). Free-tier KV allows ~1000 writes/day
 //                      per account and the node posts every 120 s (720/day), so a post
 //                      is only saved when the flow moved >= SAVE_DELTA_GPM from the
@@ -119,7 +121,8 @@ const deviceOk = (request, env) => !!env.DEVICE_KEY && request.headers.get("X-De
 
 const SAVE_DELTA_GPM = 0.5;          // steady flow wanders ±0.2
 const HEARTBEAT_MS = 5.5 * 60 * 1000; // posts are 120 s apart with jitter: saves every 3rd (6 min)
-const LOW_Q = 60;                    // signal quality below this = poor coupling
+const LOW_Q = 60;
+const STARTS_KEPT = 60;              // pump starts (two a day) = about a month                    // signal quality below this = poor coupling
 
 export function worthSaving(p, last) {
   if (!last) return true;
@@ -157,10 +160,24 @@ async function flowPost(request, env) {
   const prevUp = state.up;
   const booted = up != null && (prevUp == null || up < prevUp);
   if (booted) lastBoot = { ts: ts - up * 1000, detected: ts };
-  if (!booted && !worthSaving(point, state.latest)) return json({ ok: true, saved: false }, 200, env, request);
+  // st = the pad's last timed pump start (sent for 30 min after it): priming
+  // seconds, seconds to flow, Watts while priming, run RPM. Kept once per start,
+  // matched by its start time, last STARTS_KEPT of them.
+  let starts = state.starts || [];
+  let newStart = false;
+  const st = b.st && typeof b.st === "object" ? b.st : null;
+  if (st && num(st.ago) != null && num(st.ago) >= 0) {
+    const sts = Math.round(ts - num(st.ago) * 1000);
+    if (!starts.some((s) => Math.abs(s.ts - sts) < 90 * 1000)) {
+      const int = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
+      starts = [...starts, { ts: sts, prime: int(st.prime), flow: int(st.flow), wmin: int(st.wmin), wmax: int(st.wmax), rpm: int(st.rpm) }].slice(-STARTS_KEPT);
+      newStart = true;
+    }
+  }
+  if (!booted && !newStart && !worthSaving(point, state.latest)) return json({ ok: true, saved: false }, 200, env, request);
   const history = (state.history || []).filter((p) => p.ts > ts - HISTORY_MS);
   history.push(point);
-  await env.FLOW.put("state", JSON.stringify({ ...state, latest: point, history, up, lastBoot }));
+  await env.FLOW.put("state", JSON.stringify({ ...state, latest: point, history, up, lastBoot, starts }));
   return json({ ok: true, saved: true }, 200, env, request);
 }
 

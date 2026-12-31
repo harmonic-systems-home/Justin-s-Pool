@@ -56,12 +56,21 @@ function scheduleBands(bands, offsetMin, t0, t1) {
   return out;
 }
 
+// Pump Watts (the pump's own report, when the pad is reading it) share the chart
+// on a right-hand axis. Its scale is chosen so the GPM gridlines land on round
+// Watts too, so the two axes need no extra lines.
+const W_COLOR = C.stall;
+const niceStep = (v) => [25, 50, 100, 200, 250, 500, 1000].find((s) => s >= v) || Math.ceil(v / 1000) * 1000;
+
 function DayChart({ points, bands, offsetMin, gphByRpm }) {
-  const W = 420, H = 170, L = 24, R = 6, T = 16, B = 18;
+  const W = 420, H = 170, L = 24, T = 16, B = 18;
   const t1 = Date.now(), t0 = t1 - 24 * 3600 * 1000;
   const pts = points.filter((p) => p.ts >= t0);
   const expected = (rpm) => (gphByRpm?.[rpm] ? gphByRpm[rpm] / 60 : null);
   const yMax = Math.max(20, ...pts.map((p) => p.gpm), ...bands.map((b) => expected(b.rpm) || 0)) * 1.1;
+  const wPts = pts.filter((p) => p.w != null);
+  const hasW = wPts.length > 0;
+  const R = hasW ? 30 : 6;
   const x = (ts) => L + ((ts - t0) / (t1 - t0)) * (W - L - R);
   const y = (g) => T + (1 - g / yMax) * (H - T - B);
   let d = "";
@@ -72,6 +81,11 @@ function DayChart({ points, bands, offsetMin, gphByRpm }) {
   for (let t = first.getTime(); t < t1; t += 3600000) if (new Date(t).getHours() % 3 === 0) ticks.push(t);
   const step = yMax > 50 ? 20 : 10;
   const yTicks = []; for (let g = 0; g < yMax; g += step) yTicks.push(g);
+  // Watts per GPM gridline, so the highest reading fits under the top of the chart.
+  const wStep = hasW ? niceStep((Math.max(...wPts.map((p) => p.w)) * 1.05) / (yMax / step)) : 0;
+  const yw = (w) => y((w / wStep) * step);
+  let dw = "";
+  wPts.forEach((p, i) => { dw += `${i && p.ts - wPts[i - 1].ts < 10 * 60000 ? "L" : "M"}${x(p.ts).toFixed(1)},${yw(p.w).toFixed(1)}`; });
   return (
     <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: 640, height: "auto", display: "block", marginTop: 6 }} role="img" aria-label="Flow over the last 24 hours with the pump schedule">
       {sb.map((b, i) => (
@@ -85,6 +99,7 @@ function DayChart({ points, bands, offsetMin, gphByRpm }) {
         <g key={g}>
           <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} stroke={C.pipe} strokeWidth="0.6" />
           <text x={L - 4} y={y(g) + 3} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>{g}</text>
+          {hasW && <text x={W - R + 4} y={y(g) + 3} textAnchor="start" style={{ font: mono(9.5) }} fill={W_COLOR}>{(g / step) * wStep}</text>}
         </g>
       ))}
       {ticks.map((t) => (
@@ -93,7 +108,9 @@ function DayChart({ points, bands, offsetMin, gphByRpm }) {
           {x(t) < W - R - 26 && <text x={x(t)} y={H - 5} textAnchor="middle" style={{ font: mono(9.5) }} fill={C.faint}>{hourLabel(new Date(t))}</text>}
         </g>
       ))}
+      {hasW && <path d={dw} fill="none" stroke={W_COLOR} strokeWidth="1.3" strokeLinejoin="round" opacity="0.85" />}
       <path d={d} fill="none" stroke={C.flow} strokeWidth="2.2" strokeLinejoin="round" />
+      {hasW && <text x={W - R + 4} y={T - 4} textAnchor="start" style={{ font: mono(9.5) }} fill={W_COLOR}>W</text>}
       <text x={W - R} y={H - 5} textAnchor="end" style={{ font: mono(9.5) }} fill={C.faint}>now</text>
     </svg>
   );
@@ -151,6 +168,11 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
           <div style={{ display: "flex", alignItems: "baseline", gap: 14, flexWrap: "wrap" }}>
             <span style={{ font: cond(44), color: stale ? C.faint : latest.gpm < 5 ? C.faint : C.flow }}>{latest.gpm.toFixed(0)}</span>
             <span style={{ font: mono(12), color: C.faint }}>GPM{latest.gpm < 5 ? " (pump off)" : ` · ${Math.round(latest.gpm * 60)} gph`}</span>
+            {latest.rpm > 0 && (
+              <span style={{ font: mono(12), color: C.ink }}>
+                {latest.rpm} RPM{latest.w != null && <> · <b style={{ color: W_COLOR }}>{latest.w} W</b></>}
+              </span>
+            )}
             <span style={{ font: mono(11), color: latest.q != null && latest.q < 60 ? C.warn : C.faint }}>signal {latest.q ?? "—"}</span>
             {latest.err ? <span style={{ font: mono(11), color: C.warn }}>meter error 0x{latest.err.toString(16)}</span> : null}
             {stale && <span style={{ font: mono(11), color: C.warn }}>stale — pad node not reporting</span>}
@@ -158,7 +180,7 @@ export default function FlowCard({ config, workerUrl = DEFAULT_WORKER_URL }) {
           <DayChart points={data.history || []} bands={config.schedules?.active || []}
             offsetMin={config.clocks?.intelliflo?.offsetMin || 0} gphByRpm={config.pump?.gphByRpm} />
           <div style={{ font: mono(10), color: C.faint, lineHeight: 1.5 }}>
-            Last 24 h, GPM. Shaded = scheduled run (dashed = expected flow at that speed); unshaded = pump should be off. Flow in the wrong place = pump clock off.
+            Last 24 h: <span style={{ color: C.flow }}>GPM</span> (left){(data.history || []).some((p) => p.w != null) && <>, <span style={{ color: W_COLOR }}>pump Watts</span> (right, the pump's own reading)</>}. Shaded = scheduled run (dashed = expected flow at that speed); unshaded = pump should be off. Flow in the wrong place = pump clock off.
           </div>
         </>
       )}

@@ -29,6 +29,10 @@
 //                      exact zeros). ~150-300 writes/day instead of ~800.
 //   GET  /flow         public: { latest, history[] } for the site's live Flow card.
 //                      Flow numbers aren't sensitive; nothing private is in KV.
+//   GET  /flow/now     public: the latest saved point only, flat and small, for the
+//                      indoor display when it can't hear the pad on the local
+//                      Wi-Fi: { age s, gpm, q, err, rpm, w, pclk }. Points are saved
+//                      on change or every HEARTBEAT_MS, so age runs up to ~6 min.
 //   SCHEDULE CHECK (cron, every 15 min): reads schedules.active + the IntelliFlo
 //                      clock offset from results.json and compares the last 15 min
 //                      of flow with what the schedule says should be running —
@@ -179,6 +183,14 @@ async function flowPost(request, env) {
   history.push(point);
   await env.FLOW.put("state", JSON.stringify({ ...state, latest: point, history, up, lastBoot, starts }));
   return json({ ok: true, saved: true }, 200, env, request);
+}
+
+async function flowNow(request, env) {
+  const state = env.FLOW ? await env.FLOW.get("state", "json") : null;
+  const p = state?.latest;
+  if (!p) return json({ age: null }, 200, env, request);
+  const { ts, ...rest } = p;
+  return json({ age: Math.max(0, Math.round((Date.now() - ts) / 1000)), ...rest }, 200, env, request);
 }
 
 async function flowGet(request, env) {
@@ -381,9 +393,10 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(env, request) });
     const fw = url.pathname.match(/^\/fw\/([^/]+)\/([^/]+)\/(manifest\.json|firmware\.bin)$/);
     if (fw && request.method === "GET") return await firmware(env, fw[1], fw[2], fw[3]);
-    if (url.pathname === "/flow" || url.pathname === "/flow/record") {
+    if (url.pathname === "/flow" || url.pathname === "/flow/record" || url.pathname === "/flow/now") {
       try {
         if (url.pathname === "/flow" && request.method === "GET") return await flowGet(request, env);
+        if (url.pathname === "/flow/now" && request.method === "GET") return await flowNow(request, env);
         if (url.pathname === "/flow" && request.method === "POST") return await flowPost(request, env);
         if (url.pathname === "/flow/record" && request.method === "POST") return await flowRecord(request, env, env.FILE_PATH || "results.json");
         return json({ error: "method" }, 405, env, request);
